@@ -65,16 +65,20 @@ jobs:
       - name: Generate signing keystore
         run: |
           set -euo pipefail
-          # The repository has no keystore-password secret and the bundled
-          # release.keystore does not match the default password in
-          # gradle.properties, so generate an ephemeral keystore that does.
-          rm -f TMessagesProj/config/release.keystore
+          # No keystore-password secret exists and the bundled
+          # TMessagesProj/release.keystore does not match the default
+          # password in gradle.properties, so generate an ephemeral
+          # keystore at the exact path the signing config reads.
+          rm -f TMessagesProj/release.keystore TMessagesProj/config/release.keystore
           keytool -genkeypair -v \
-            -keystore TMessagesProj/config/release.keystore \
+            -keystore TMessagesProj/release.keystore \
             -alias androidkey \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass android -keypass android \
             -dname "CN=XAgram, O=XAgram, C=CN"
+          mkdir -p TMessagesProj/config
+          cp TMessagesProj/release.keystore TMessagesProj/config/release.keystore
+          keytool -list -keystore TMessagesProj/release.keystore -storepass android -alias androidkey
 
       - name: Build release APK (arm64)
         env:
