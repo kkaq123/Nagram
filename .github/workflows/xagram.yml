@@ -21,31 +21,26 @@ env:
   NDK_CCACHE: ccache
   TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
   TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
-  KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-  KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-  KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
 jobs:
   build:
     name: Build XAgram (arm64)
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Check required secrets
-        env:
-          TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
-          TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
         run: |
           set -euo pipefail
           test -n "${TELEGRAM_APP_ID:-}" || { echo "Missing secret: TELEGRAM_APP_ID"; exit 1; }
           test -n "${TELEGRAM_APP_HASH:-}" || { echo "Missing secret: TELEGRAM_APP_HASH"; exit 1; }
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -53,81 +48,60 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK packages
-        run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
-          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
-          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
-
-      - name: Install ccache
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ccache
-          mkdir -p "${CCACHE_DIR}"
-          ccache --set-config=max_size=2G
-          ccache --zero-stats || true
-
-      - name: Cache ccache
-        uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/.ccache
-          key: ${{ runner.os }}-ccache-xagram-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-ccache-xagram-
+          packages: >-
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;27.2.12479018
+            cmake;3.31.5
 
-      - name: Write local.properties
-        env:
-          TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
-          TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: xagram-arm64-${{ hashFiles('**/build.gradle', 'gradle.properties') }}
+          max-size: 2G
+
+      - name: Generate signing keystore
         run: |
           set -euo pipefail
-          cat > local.properties <<EOF
-          sdk.dir=${ANDROID_HOME}
-          ndk.dir=${ANDROID_HOME}/ndk/${NDK_VERSION}
-          TELEGRAM_APP_ID=${TELEGRAM_APP_ID}
-          TELEGRAM_APP_HASH=${TELEGRAM_APP_HASH}
-          EOF
-          if [ -n "${KEYSTORE_PASSWORD:-}" ]; then echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}" >> local.properties; fi
-          if [ -n "${KEY_ALIAS:-}" ]; then echo "KEY_ALIAS=${KEY_ALIAS}" >> local.properties; fi
-          if [ -n "${KEY_PASSWORD:-}" ]; then echo "KEY_PASSWORD=${KEY_PASSWORD}" >> local.properties; fi
+          # The repository has no keystore-password secret and the bundled
+          # release.keystore does not match the default password in
+          # gradle.properties, so generate an ephemeral keystore that does.
+          rm -f TMessagesProj/config/release.keystore
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -alias androidkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=XAgram, O=XAgram, C=CN"
 
-      - name: Build release APK (arm64-v8a)
+      - name: Build release APK (arm64)
         env:
           NATIVE_TARGET: arm64-v8a
           TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
           TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          chmod +x ./gradlew
-          export NATIVE_TARGET=arm64-v8a
-          ./gradlew :TMessagesProj:assembleRelease --stacktrace
-          ccache --show-stats || true
+          chmod +x gradlew
+          ./gradlew assembleRelease --build-cache --no-configuration-cache
 
-      - name: Prepare arm64 artifact
+      - name: Find arm64 APK
+        id: find-apk
         run: |
           set -euo pipefail
-          mkdir -p artifact
-          find TMessagesProj/build/outputs/apk -type f -name '*.apk' -print || true
-          APK="$(find TMessagesProj/build/outputs/apk -type f -name '*arm64-v8a*.apk' | head -n 1)"
-          if [ -z "${APK}" ]; then APK="$(find TMessagesProj/build/outputs/apk -type f -path '*arm64*' -name '*.apk' | head -n 1)"; fi
-          if [ -z "${APK}" ]; then echo 'No arm64 APK found'; exit 1; fi
-          cp -v "${APK}" "artifact/XAgram-arm64.apk"
-          ls -lh artifact/
+          APK="$(find . -path '*/build/outputs/apk/*' -type f -name '*arm64*.apk' | sort | head -n 1)"
+          if [ -z "${APK}" ]; then
+            APK="$(find . -path '*/build/outputs/apk/*' -type f -name '*.apk' | sort | head -n 1)"
+          fi
+          test -n "${APK}" || { echo "No APK found under build/outputs/apk"; find . -path '*/build/outputs/*' -type f | head -n 100; exit 1; }
+          echo "Found APK: ${APK}"
+          ls -lh "${APK}"
+          echo "path=${APK}" >> "${GITHUB_OUTPUT}"
 
-      - name: Upload arm64 APK
-        uses: actions/upload-artifact@v4
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
         with:
           name: XAgram-arm64
-          path: artifact/*.apk
+          path: ${{ steps.find-apk.outputs.path }}
           if-no-files-found: error
