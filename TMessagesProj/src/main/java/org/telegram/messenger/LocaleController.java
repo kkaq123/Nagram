@@ -776,7 +776,7 @@ public class LocaleController {
         try {
             try {
                 SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-                String lang = preferences.getString("language", null);
+                String lang = preferences.getString("language", "zh_hans");
                 if (lang != null) {
                     currentInfo = getLanguageFromDict(lang);
                     if (currentInfo != null) {
@@ -784,6 +784,9 @@ public class LocaleController {
                     }
                 }
 
+                if (currentInfo == null) {
+                    currentInfo = getLanguageFromDict("zh");
+                }
                 if (currentInfo == null && systemDefaultLocale.getLanguage() != null) {
                     currentInfo = getLanguageFromDict(systemDefaultLocale.getLanguage());
                 }
