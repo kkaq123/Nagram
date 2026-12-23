@@ -91,6 +91,10 @@ if (properties != null) {
 keystorePwd = keystorePwd ?: System.getenv("KEYSTORE_PASS")
 alias = alias ?: System.getenv("ALIAS_NAME")
 pwd = pwd ?: System.getenv("ALIAS_PASS")
+// XAgram: fall back to the repository keystore settings in gradle.properties
+keystorePwd = keystorePwd ?: RELEASE_STORE_PASSWORD
+alias = alias ?: RELEASE_KEY_ALIAS
+pwd = pwd ?: RELEASE_KEY_PASSWORD
 
 def sentry_upload = sentry_token != null && !sentry_token.isEmpty()
 
@@ -433,3 +437,19 @@ dependencies {
 }
 
 
+
+// XAgram: the CI workflow builds the arm64 release APK with this task name.
+// There is no arm64 product flavor, so delegate to assembleRelease and copy
+// the arm64 split where the workflow expects to find it.
+tasks.register("assembleArm64Release") {
+    dependsOn "assembleRelease"
+    doLast {
+        def srcDir = file("$buildDir/outputs/apk/release")
+        def dstDir = file("$buildDir/outputs/apk/arm64/release")
+        dstDir.mkdirs()
+        srcDir.listFiles()?.findAll { it.name.contains("arm64-v8a") && it.name.endsWith(".apk") }?.each { apk ->
+            copy { from apk; into dstDir }
+            println("XAgram: copied ${apk.name} to ${dstDir}")
+        }
+    }
+}
