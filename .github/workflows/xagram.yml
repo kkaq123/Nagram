@@ -15,9 +15,15 @@ concurrency:
 
 env:
   NDK_VERSION: 27.2.12479018
+  NATIVE_TARGET: arm64-v8a
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   USE_CCACHE: "1"
   NDK_CCACHE: ccache
+  TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+  TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+  KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+  KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+  KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
 jobs:
   build:
@@ -34,107 +40,94 @@ jobs:
           TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
           TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
         run: |
-          missing=0
-          if [ -z "$TELEGRAM_APP_ID" ]; then
-            echo "::error::Missing required secret: TELEGRAM_APP_ID"
-            missing=1
-          fi
-          if [ -z "$TELEGRAM_APP_HASH" ]; then
-            echo "::error::Missing required secret: TELEGRAM_APP_HASH"
-            missing=1
-          fi
-          if [ "$missing" -ne 0 ]; then
-            echo "Please add TELEGRAM_APP_ID and TELEGRAM_APP_HASH in Settings > Secrets and variables > Actions."
-            exit 1
-          fi
-          echo "Required secrets are present."
+          set -euo pipefail
+          test -n "${TELEGRAM_APP_ID:-}" || { echo "Missing secret: TELEGRAM_APP_ID"; exit 1; }
+          test -n "${TELEGRAM_APP_HASH:-}" || { echo "Missing secret: TELEGRAM_APP_HASH"; exit 1; }
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK packages and NDK
+      - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "cmake;3.18.1" \
-            "cmake;3.22.1" \
-            "ndk;${NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
 
       - name: Install ccache
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y ccache
-          ccache --version
+          mkdir -p "${CCACHE_DIR}"
+          ccache --set-config=max_size=2G
+          ccache --zero-stats || true
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ runner.os }}-ccache-xagram-${{ hashFiles('**/*.gradle', 'gradle/wrapper/gradle-wrapper.properties') }}
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ runner.os }}-ccache-xagram-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-ccache-xagram-
-            ${{ runner.os }}-ccache-
-
-      - name: Configure ccache
-        run: |
-          mkdir -p "$CCACHE_DIR"
-          ccache --set-config=max_size=2G
-          ccache --set-config=compression=true
-          ccache --zero-stats
-          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
 
       - name: Write local.properties
         env:
           TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
           TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           cat > local.properties <<EOF
-          sdk.dir=$ANDROID_HOME
-          ndk.dir=$ANDROID_HOME/ndk/${NDK_VERSION}
-          TELEGRAM_APP_ID=$TELEGRAM_APP_ID
-          TELEGRAM_APP_HASH=$TELEGRAM_APP_HASH
+          sdk.dir=${ANDROID_HOME}
+          ndk.dir=${ANDROID_HOME}/ndk/${NDK_VERSION}
+          TELEGRAM_APP_ID=${TELEGRAM_APP_ID}
+          TELEGRAM_APP_HASH=${TELEGRAM_APP_HASH}
           EOF
+          if [ -n "${KEYSTORE_PASSWORD:-}" ]; then echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}" >> local.properties; fi
+          if [ -n "${KEY_ALIAS:-}" ]; then echo "KEY_ALIAS=${KEY_ALIAS}" >> local.properties; fi
+          if [ -n "${KEY_PASSWORD:-}" ]; then echo "KEY_PASSWORD=${KEY_PASSWORD}" >> local.properties; fi
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Build arm64 release APK
+      - name: Build release APK (arm64-v8a)
         env:
-          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx6g -Dorg.gradle.daemon=false
-        run: ./gradlew :TMessagesProj:assembleArm64Release --stacktrace
-
-      - name: Prepare artifact
+          NATIVE_TARGET: arm64-v8a
+          TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          APK_PATH="$(find TMessagesProj/build/outputs/apk/arm64/release -name '*.apk' -type f | head -n 1)"
-          if [ -z "$APK_PATH" ]; then
-            echo "::error::No arm64 release APK found under TMessagesProj/build/outputs/apk/arm64/release"
-            find TMessagesProj/build/outputs -name '*.apk' -type f || true
-            exit 1
-          fi
-          echo "Found APK: $APK_PATH"
-          cp "$APK_PATH" xiaoan-dianbao.apk
-          ls -lh xiaoan-dianbao.apk
+          set -euo pipefail
+          chmod +x ./gradlew
+          export NATIVE_TARGET=arm64-v8a
+          ./gradlew :TMessagesProj:assembleRelease --stacktrace
+          ccache --show-stats || true
 
-      - name: Show ccache statistics
-        if: always()
-        run: ccache --show-stats || true
+      - name: Prepare arm64 artifact
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          find TMessagesProj/build/outputs/apk -type f -name '*.apk' -print || true
+          APK="$(find TMessagesProj/build/outputs/apk -type f -name '*arm64-v8a*.apk' | head -n 1)"
+          if [ -z "${APK}" ]; then APK="$(find TMessagesProj/build/outputs/apk -type f -path '*arm64*' -name '*.apk' | head -n 1)"; fi
+          if [ -z "${APK}" ]; then echo 'No arm64 APK found'; exit 1; fi
+          cp -v "${APK}" "artifact/XAgram-arm64.apk"
+          ls -lh artifact/
 
-      - name: Upload XAgram arm64 artifact
+      - name: Upload arm64 APK
         uses: actions/upload-artifact@v4
         with:
           name: XAgram-arm64
-          path: xiaoan-dianbao.apk
+          path: artifact/*.apk
           if-no-files-found: error
